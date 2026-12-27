@@ -39,6 +39,11 @@ const GRAPH_VERSION = "v21.0";
 // sem isso o cliente receberia a resposta duas vezes)
 const vistos = new Set();
 
+// Último produto que cada pessoa perguntou (memória da conversa —
+// assim um "tenho sim" depois de uma pergunta sobre o GuardaCerta
+// continua no mesmo assunto em vez de ser ignorado)
+const ultimoProduto = new Map();
+
 // Palavras que indicam intenção de compra ou de saber preço — mesmo sem dizer o produto
 const INTENCAO = [
   "quanto custa", "qual o preço", "qual o valor", "preço", "valor",
@@ -72,8 +77,9 @@ function ehConhecer(texto) {
   return ["conhecer melhor", "saiba mais", "quero conhecer", "como funciona", "me explica", "me fala mais"].some((k) => t.includes(k));
 }
 
-// Pergunta ao Gemini com as informações do produto
-async function perguntarGemini(produto, mensagemCliente) {
+// Pergunta à IA com as informações do produto — Groq primeiro (rápido,
+// segundos), Gemini como reserva (vive sobrecarregado no plano grátis)
+async function perguntarIA(produto, mensagemCliente) {
   const p = produtos[produto];
   const faq = p.faq.map((f) => `P: ${f.pergunta}\nR: ${f.resposta}`).join("\n\n");
   const prompt = [
@@ -82,6 +88,7 @@ async function perguntarGemini(produto, mensagemCliente) {
     `Não se apresente em toda mensagem — só cumprimente se a pessoa cumprimentou.`,
     `Nunca invente preço, prazo, desconto ou promessa. Use só as informações abaixo.`,
     `Se não souber a resposta, diga que vai chamar o responsável e não invente nada.`,
+    `Se a mensagem do cliente for curta ou vaga (ex.: "sim", "tenho", "ok"), não responda com uma frase solta — faça uma pergunta curta para continuar a conversa sobre o produto.`,
     ``,
     `INFORMAÇÕES DO PRODUTO:`,
     `Nome: ${p.nome}`,
@@ -96,15 +103,12 @@ async function perguntarGemini(produto, mensagemCliente) {
     `MENSAGEM DO CLIENTE: ${mensagemCliente}`,
   ].join("\n");
 
-  // O Gemini no plano grátis vive sobrecarregado (erro 503, "alta demanda"):
-  // tenta até 3 vezes, esperando 5 s e depois 10 s entre as tentativas.
+  // Groq primeiro: responde em segundos. Se falhar, tenta o Gemini até 3
+  // vezes (esperando 5 s e depois 10 s entre as tentativas).
+  const textoGroq = await tentarGroq(prompt);
+  if (textoGroq) return textoGroq;
   const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
-  const textoGemini = await tentarGemini(prompt, esperar);
-  if (textoGemini) return textoGemini;
-  // Reserva: se o Gemini falhou nas 3 tentativas, tenta o Groq (grátis,
-  // rápido) — precisa da variável GROQ_API_KEY no Vercel. Sem a chave,
-  // volta vazio e o código manda a resposta de emergência.
-  return tentarGroq(prompt);
+  return tentarGemini(prompt, esperar);
 }
 
 // Tenta o Gemini até 3 vezes; volta "" se todas falharem
@@ -234,9 +238,15 @@ async function processarWebhook(body) {
         if (MY_NUMBER && de === MY_NUMBER) continue; // ignora mensagens enviadas por você
         const texto = msg.text.body;
 
-        // Roteador: identifica o produto. Sem produto e sem intenção de compra,
-        // não responde nada — a conversa é pessoal e fica para você responder.
-        const produto = identificarProduto(texto);
+        // Roteador: identifica o produto. Se a mensagem não cita o produto,
+        // usa o último produto que essa pessoa perguntou (memória da conversa).
+        let produto = identificarProduto(texto);
+        if (produto) {
+          ultimoProduto.set(de, produto);
+          if (ultimoProduto.size > 500) ultimoProduto.clear();
+        } else {
+          produto = ultimoProduto.get(de) || null;
+        }
         if (!produto) {
           if (temIntencao(texto)) {
             await enviarWhatsApp(
@@ -250,7 +260,7 @@ async function processarWebhook(body) {
         }
 
         const p = produtos[produto];
-        let resposta = await perguntarGemini(produto, texto);
+        let resposta = await perguntarIA(produto, texto);
         if (!resposta) {
           resposta = "Obrigada pela mensagem! Vou chamar o responsável para te atender, um instante.";
           await enviarWhatsApp(de, resposta);
