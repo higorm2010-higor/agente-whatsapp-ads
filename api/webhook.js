@@ -24,6 +24,10 @@ const MY_NUMBER = process.env.MY_NUMBER || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const GRAPH_VERSION = "v21.0";
 
+// Mensagens já processadas (a Meta às vezes reenvia o mesmo webhook;
+// sem isso o cliente receberia a resposta duas vezes)
+const vistos = new Set();
+
 // Palavras que indicam intenção de compra ou de saber preço — mesmo sem dizer o produto
 const INTENCAO = [
   "quanto custa", "qual o preço", "qual o valor", "preço", "valor",
@@ -81,26 +85,43 @@ async function perguntarGemini(produto, mensagemCliente) {
     `MENSAGEM DO CLIENTE: ${mensagemCliente}`,
   ].join("\n");
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.7, maxOutputTokens: 400 },
-      }),
+  // Timeout de 20 s: se o Gemini travar, desiste e volta vazio (o código
+  // manda a resposta de emergência) em vez de ficar pendurado até o
+  // limite de 5 min do servidor — a Meta reenvia o webhook nesse meio-tempo
+  // e o cliente receberia a resposta duplicada e atrasada.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
+        }),
+        signal: controller.signal,
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+      return "";
     }
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+    // Junta TODOS os pedaços da resposta (o Gemini pode dividir o texto em
+    // várias partes; pegar só a primeira cortava a resposta no meio da frase)
+    const parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content &&
+      data.candidates[0].content.parts) || [];
+    const texto = parts.map((p) => p.text || "").join("");
+    if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
+    return (texto || "").trim();
+  } catch (e) {
+    console.error("Erro Gemini (rede/timeout):", e && e.message);
     return "";
+  } finally {
+    clearTimeout(timer);
   }
-  const texto = data && data.candidates && data.candidates[0] && data.candidates[0].content &&
-    data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
-  if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
-  return (texto || "").trim();
 }
 
 // Envia a resposta de volta pelo WhatsApp
@@ -143,6 +164,11 @@ module.exports = async (req, res) => {
         const value = change.value || {};
         for (const msg of value.messages || []) {
           if (msg.type !== "text" || !msg.text || !msg.text.body) continue;
+          if (msg.id) {
+            if (vistos.has(msg.id)) continue; // webhook duplicado da Meta
+            vistos.add(msg.id);
+            if (vistos.size > 500) vistos.clear();
+          }
           const de = msg.from;
           if (MY_NUMBER && de === MY_NUMBER) continue; // ignora mensagens enviadas por você
           const texto = msg.text.body;
