@@ -9,7 +9,8 @@
 //   MY_NUMBER        -> (opcional) seu próprio número com DDI, ex: 5511954400047.
 //                       Se preenchido, mensagens enviadas por esse número são ignoradas.
 //
-// Modelo da IA: mude GEMINI_MODEL para "gemini-2.0-flash" se o Lite der erro de modelo não encontrado.
+// Modelo da IA: configurável pela variável GEMINI_MODEL; padrão gemini-2.0-flash
+// (o mais estável). Se der erro de modelo não encontrado, o log mostra o motivo.
 
 const produtos = require("../data/produtos.json");
 
@@ -18,7 +19,7 @@ const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MY_NUMBER = process.env.MY_NUMBER || "";
-const GEMINI_MODEL = "gemini-2.0-flash-lite";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.0-flash";
 const GRAPH_VERSION = "v21.0";
 
 // Palavras que indicam intenção de compra ou de saber preço — mesmo sem dizer o produto
@@ -89,9 +90,14 @@ async function perguntarGemini(produto, mensagemCliente) {
       }),
     }
   );
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+    return "";
+  }
   const texto = data && data.candidates && data.candidates[0] && data.candidates[0].content &&
     data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+  if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
   return (texto || "").trim();
 }
 
