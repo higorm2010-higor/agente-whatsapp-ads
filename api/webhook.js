@@ -96,42 +96,55 @@ async function perguntarGemini(produto, mensagemCliente) {
     `MENSAGEM DO CLIENTE: ${mensagemCliente}`,
   ].join("\n");
 
-  // Timeout de 60 s: o Gemini já levou minutos numa chamada (27/12), então
-  // 20 s era curto demais e matava a resposta. Se travar mesmo assim, volta
-  // vazio e o código manda a resposta de emergência.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
-        }),
-        signal: controller.signal,
+  // O Gemini no plano grátis vive sobrecarregado (erro 503, "alta demanda"):
+  // tenta até 3 vezes, esperando 5 s e depois 10 s entre as tentativas.
+  // Se todas falharem, volta vazio e o código manda a resposta de emergência.
+  const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
+          }),
+          signal: controller.signal,
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+        // Sobrecarga (503), limite (429) ou erro do servidor (500): tenta de novo
+        if ((res.status === 503 || res.status === 429 || res.status === 500) && tentativa < 3) {
+          await esperar(tentativa === 1 ? 5000 : 10000);
+          continue;
+        }
+        return "";
       }
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+      // Junta TODOS os pedaços da resposta (o Gemini pode dividir o texto em
+      // várias partes; pegar só a primeira cortava a resposta no meio da frase)
+      const parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content &&
+        data.candidates[0].content.parts) || [];
+      const texto = parts.map((p) => p.text || "").join("");
+      if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
+      return (texto || "").trim();
+    } catch (e) {
+      console.error("Erro Gemini (rede/timeout):", e && e.message);
+      if (tentativa < 3) {
+        await esperar(tentativa === 1 ? 5000 : 10000);
+        continue;
+      }
       return "";
+    } finally {
+      clearTimeout(timer);
     }
-    // Junta TODOS os pedaços da resposta (o Gemini pode dividir o texto em
-    // várias partes; pegar só a primeira cortava a resposta no meio da frase)
-    const parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content &&
-      data.candidates[0].content.parts) || [];
-    const texto = parts.map((p) => p.text || "").join("");
-    if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
-    return (texto || "").trim();
-  } catch (e) {
-    console.error("Erro Gemini (rede/timeout):", e && e.message);
-    return "";
-  } finally {
-    clearTimeout(timer);
   }
+  return "";
 }
 
 // Envia a resposta de volta pelo WhatsApp
