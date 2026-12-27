@@ -51,6 +51,7 @@ const INTENCAO = [
   "como funciona", "como assino", "teste grátis", "teste gratis",
   "garantia", "pagamento", "pix", "cartão", "cartao", "assinar",
   "quero conhecer", "saiba mais", "me explica", "me fala mais",
+  "quero saber", "queria saber", "saber sobre",
 ];
 
 // Identifica o produto pela mensagem (nome do produto ou palavra-chave)
@@ -59,7 +60,7 @@ function identificarProduto(texto) {
   if (t.includes("guarda") || t.includes("guarda certa") || t.includes("guardacerta")) return "guardacerta";
   if (t.includes("marmita") || t.includes("marmita certa") || t.includes("marmitacerta")) return "marmitacerta";
   if (t.includes("cliente certo") || t.includes("clientecerto") || (t.includes("crm") && t.includes("cliente"))) return "clientecerto";
-  if (t.includes("pequenos de fé") || t.includes("pequenos de fe") || t.includes("pequenosdefe") || t.includes("história bíblica") || t.includes("historia biblica") || t.includes("bíblia") || t.includes("biblia")) return "pequenosdefe";
+  if (t.includes("pequenos da") || t.includes("pequenos de") || t.includes("pequenosdefe") || t.includes("o pequenos") || t.includes("história bíblica") || t.includes("historia biblica") || t.includes("bíblia") || t.includes("biblia")) return "pequenosdefe";
   if (t.includes("fidelidade") || t.includes("fidelidadecerta") || t.includes("carimbo")) return "fidelidadecerta";
   if (t.includes("respondeai") || t.includes("responde aí") || t.includes("responde ai")) return "respondeai";
   return null;
