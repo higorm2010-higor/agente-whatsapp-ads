@@ -9,8 +9,10 @@
 //   MY_NUMBER        -> (opcional) seu próprio número com DDI, ex: 5511954400047.
 //                       Se preenchido, mensagens enviadas por esse número são ignoradas.
 //
-// Modelo da IA: configurável pela variável GEMINI_MODEL; padrão gemini-2.0-flash
-// (o mais estável). Se der erro de modelo não encontrado, o log mostra o motivo.
+// Modelo da IA: configurável pela variável GEMINI_MODEL; padrão gemini-3.8-flash.
+// Os modelos Gemini 2.x foram aposentados pelo Google em dez/2026 (erro 404
+// NOT_FOUND) — o Flash atual é o 3.8. Se der erro de modelo não encontrado,
+// o log mostra o motivo e o modelo sugerido.
 
 const produtos = require("../data/produtos.json");
 
@@ -19,7 +21,7 @@ const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MY_NUMBER = process.env.MY_NUMBER || "";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const GRAPH_VERSION = "v21.0";
 
 // Palavras que indicam intenção de compra ou de saber preço — mesmo sem dizer o produto
