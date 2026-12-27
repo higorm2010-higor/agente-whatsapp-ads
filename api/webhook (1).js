@@ -1,0 +1,187 @@
+// Agente de WhatsApp para os anúncios — API oficial do Meta (Cloud API) + Gemini
+// Hospedagem: Vercel (plano grátis). Arquivo: api/webhook.js
+//
+// Variáveis de ambiente no Vercel:
+//   WHATSAPP_TOKEN   -> token permanente do Meta (Parte 1.4 do guia)
+//   PHONE_NUMBER_ID  -> ID do número de telefone (Parte 1.3 / Parte 7)
+//   VERIFY_TOKEN     -> senha inventada por você (Parte 4.2)
+//   GEMINI_API_KEY   -> chave do Gemini (Parte 2)
+//   MY_NUMBER        -> (opcional) seu próprio número com DDI, ex: 5511954400047.
+//                       Se preenchido, mensagens enviadas por esse número são ignoradas.
+//
+// Modelo da IA: configurável pela variável GEMINI_MODEL; padrão gemini-3.8-flash.
+// Os modelos Gemini 2.x foram aposentados pelo Google em dez/2026 (erro 404
+// NOT_FOUND) — o Flash atual é o 3.8. Se der erro de modelo não encontrado,
+// o log mostra o motivo e o modelo sugerido.
+
+const produtos = require("../data/produtos.json");
+
+const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
+const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
+const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const MY_NUMBER = process.env.MY_NUMBER || "";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const GRAPH_VERSION = "v21.0";
+
+// Palavras que indicam intenção de compra ou de saber preço — mesmo sem dizer o produto
+const INTENCAO = [
+  "quanto custa", "qual o preço", "qual o valor", "preço", "valor",
+  "quero assinar", "quero comprar", "vou assinar", "vou comprar",
+  "como funciona", "como assino", "teste grátis", "teste gratis",
+  "garantia", "pagamento", "pix", "cartão", "cartao", "assinar",
+  "quero conhecer", "saiba mais", "me explica", "me fala mais",
+];
+
+// Identifica o produto pela mensagem (nome do produto ou palavra-chave)
+function identificarProduto(texto) {
+  const t = (texto || "").toLowerCase();
+  if (t.includes("guarda") || t.includes("guarda certa") || t.includes("guardacerta")) return "guardacerta";
+  if (t.includes("marmita") || t.includes("marmita certa") || t.includes("marmitacerta")) return "marmitacerta";
+  if (t.includes("cliente certo") || t.includes("clientecerto") || (t.includes("crm") && t.includes("cliente"))) return "clientecerto";
+  return null;
+}
+
+function temIntencao(texto) {
+  const t = (texto || "").toLowerCase();
+  return INTENCAO.some((k) => t.includes(k));
+}
+
+function ehCompra(texto) {
+  const t = (texto || "").toLowerCase();
+  return ["quero assinar", "vou assinar", "quero comprar", "vou comprar", "quero fechar", "pode mandar o link de pagamento", "manda o checkout"].some((k) => t.includes(k));
+}
+
+function ehConhecer(texto) {
+  const t = (texto || "").toLowerCase();
+  return ["conhecer melhor", "saiba mais", "quero conhecer", "como funciona", "me explica", "me fala mais"].some((k) => t.includes(k));
+}
+
+// Pergunta ao Gemini com as informações do produto
+async function perguntarGemini(produto, mensagemCliente) {
+  const p = produtos[produto];
+  const faq = p.faq.map((f) => `P: ${f.pergunta}\nR: ${f.resposta}`).join("\n\n");
+  const prompt = [
+    `Você é a assistente virtual do ${p.nome}, um aplicativo por assinatura.`,
+    `Responda de forma curta, direta e simpática, em português do Brasil.`,
+    `Não se apresente em toda mensagem — só cumprimente se a pessoa cumprimentou.`,
+    `Nunca invente preço, prazo, desconto ou promessa. Use só as informações abaixo.`,
+    `Se não souber a resposta, diga que vai chamar o responsável e não invente nada.`,
+    ``,
+    `INFORMAÇÕES DO PRODUTO:`,
+    `Nome: ${p.nome}`,
+    `Preço: ${p.preco}`,
+    `Teste grátis: ${p.trial}`,
+    `Garantia: ${p.garantia}`,
+    `O que é: ${p.resumo}`,
+    ``,
+    `PERGUNTAS FREQUENTES:`,
+    faq,
+    ``,
+    `MENSAGEM DO CLIENTE: ${mensagemCliente}`,
+  ].join("\n");
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens: 400 },
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("Erro Gemini:", res.status, JSON.stringify(data).slice(0, 500));
+    return "";
+  }
+  const texto = data && data.candidates && data.candidates[0] && data.candidates[0].content &&
+    data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+  if (!texto) console.error("Gemini sem texto:", JSON.stringify(data).slice(0, 500));
+  return (texto || "").trim();
+}
+
+// Envia a resposta de volta pelo WhatsApp
+async function enviarWhatsApp(para, texto) {
+  const res = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to: para,
+      type: "text",
+      text: { body: texto, preview_url: true },
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) console.error("Erro ao enviar WhatsApp:", JSON.stringify(data));
+  return res.ok;
+}
+
+module.exports = async (req, res) => {
+  // Verificação do webhook pelo Meta (GET com hub.challenge) e checagem de saúde
+  if (req.method === "GET") {
+    const q = req.query || {};
+    if (q["hub.mode"] === "subscribe" && q["hub.verify_token"] === VERIFY_TOKEN) {
+      return res.status(200).send(q["hub.challenge"]);
+    }
+    return res.status(200).send("OK - Agente WhatsApp");
+  }
+
+  if (req.method !== "POST") return res.status(405).send("Method Not Allowed");
+
+  try {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    const entries = body.entry || [];
+    for (const entry of entries) {
+      for (const change of entry.changes || []) {
+        const value = change.value || {};
+        for (const msg of value.messages || []) {
+          if (msg.type !== "text" || !msg.text || !msg.text.body) continue;
+          const de = msg.from;
+          if (MY_NUMBER && de === MY_NUMBER) continue; // ignora mensagens enviadas por você
+          const texto = msg.text.body;
+
+          // Roteador: identifica o produto. Sem produto e sem intenção de compra,
+          // não responde nada — a conversa é pessoal e fica para você responder.
+          const produto = identificarProduto(texto);
+          if (!produto) {
+            if (temIntencao(texto)) {
+              await enviarWhatsApp(
+                de,
+                "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness) ou ClienteCerto (CRM para vendas no WhatsApp)?"
+              );
+            } else {
+              console.log("Ignorado (sem produto e sem intenção):", texto.slice(0, 80));
+            }
+            continue;
+          }
+
+          const p = produtos[produto];
+          let resposta = await perguntarGemini(produto, texto);
+          if (!resposta) {
+            resposta = "Obrigada pela mensagem! Vou chamar o responsável para te atender, um instante.";
+            await enviarWhatsApp(de, resposta);
+            continue;
+          }
+          // Garante o link certo no final, conforme a intenção
+          if (ehCompra(texto) && !resposta.includes(p.checkout)) {
+            resposta += `\n\nAqui está o link para assinar: ${p.checkout}`;
+          } else if (ehConhecer(texto) && !resposta.includes(p.pagina)) {
+            resposta += `\n\nAqui você conhece melhor: ${p.pagina}`;
+          }
+          await enviarWhatsApp(de, resposta);
+        }
+      }
+    }
+    return res.status(200).send("EVENT_RECEIVED");
+  } catch (e) {
+    console.error("Erro no webhook:", e);
+    return res.status(200).send("EVENT_RECEIVED");
+  }
+};
