@@ -59,6 +59,9 @@ function identificarProduto(texto) {
   if (t.includes("guarda") || t.includes("guarda certa") || t.includes("guardacerta")) return "guardacerta";
   if (t.includes("marmita") || t.includes("marmita certa") || t.includes("marmitacerta")) return "marmitacerta";
   if (t.includes("cliente certo") || t.includes("clientecerto") || (t.includes("crm") && t.includes("cliente"))) return "clientecerto";
+  if (t.includes("pequenos de fé") || t.includes("pequenos de fe") || t.includes("pequenosdefe") || t.includes("história bíblica") || t.includes("historia biblica") || t.includes("bíblia") || t.includes("biblia")) return "pequenosdefe";
+  if (t.includes("fidelidade") || t.includes("fidelidadecerta") || t.includes("carimbo")) return "fidelidadecerta";
+  if (t.includes("respondeai") || t.includes("responde aí") || t.includes("responde ai")) return "respondeai";
   return null;
 }
 
@@ -96,6 +99,9 @@ async function perguntarIA(produto, mensagemCliente) {
     `Preço: ${p.preco}`,
     `Teste grátis: ${p.trial}`,
     `Garantia: ${p.garantia}`,
+    `Link para assinar (checkout): ${p.checkout}`,
+    `Link do app: ${p.app || "não informado"}`,
+    `O link do checkout é onde o cliente assina e paga. O link do app é onde o cliente entra DEPOIS de assinar, com o mesmo e-mail da compra. Nunca apresente o link do app como o link para assinar.`,
     `O que é: ${p.resumo}`,
     ``,
     `PERGUNTAS FREQUENTES:`,
@@ -252,7 +258,7 @@ async function processarWebhook(body) {
           if (temIntencao(texto)) {
             await enviarWhatsApp(
               de,
-              "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness) ou ClienteCerto (CRM para vendas no WhatsApp)?"
+              "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness), ClienteCerto (CRM para vendas no WhatsApp), Pequenos de Fé (histórias bíblicas para crianças), FidelidadeCerta (fidelidade para barbearias e salões) ou RespondeAí (atendente de WhatsApp para lojas)?"
             );
           } else {
             console.log("Ignorado (sem produto e sem intenção):", texto.slice(0, 80));
