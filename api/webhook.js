@@ -160,7 +160,9 @@ async function tentarGemini(prompt, esperar) {
 async function tentarGroq(prompt) {
   const GROQ_API_KEY = process.env.GROQ_API_KEY;
   if (!GROQ_API_KEY) return "";
-  const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  // Modelo atual do Groq (o llama-3.3-70b-versatile foi aposentado em 16/08/2026
+  // e virou só para empresas; o substituto oficial é o openai/gpt-oss-20b)
+  const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
