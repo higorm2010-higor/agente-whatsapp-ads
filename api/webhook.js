@@ -13,8 +13,19 @@
 // Os modelos Gemini 2.x foram aposentados pelo Google em dez/2026 (erro 404
 // NOT_FOUND) — o Flash atual é o 3.8. Se der erro de modelo não encontrado,
 // o log mostra o motivo e o modelo sugerido.
+//
+// Fluxo do webhook: a Meta recebe 200 na hora (para não reenviar o evento)
+// e o trabalho continua em segundo plano via waitUntil — o Gemini pode ser
+// lento (já levou minutos) sem travar a resposta à Meta.
 
 const produtos = require("../data/produtos.json");
+
+let waitUntil = null;
+try {
+  ({ waitUntil } = require("@vercel/functions"));
+} catch (e) {
+  waitUntil = null; // sem o pacote, o processamento roda aguardado mesmo assim
+}
 
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
@@ -85,12 +96,11 @@ async function perguntarGemini(produto, mensagemCliente) {
     `MENSAGEM DO CLIENTE: ${mensagemCliente}`,
   ].join("\n");
 
-  // Timeout de 20 s: se o Gemini travar, desiste e volta vazio (o código
-  // manda a resposta de emergência) em vez de ficar pendurado até o
-  // limite de 5 min do servidor — a Meta reenvia o webhook nesse meio-tempo
-  // e o cliente receberia a resposta duplicada e atrasada.
+  // Timeout de 60 s: o Gemini já levou minutos numa chamada (27/12), então
+  // 20 s era curto demais e matava a resposta. Se travar mesmo assim, volta
+  // vazio e o código manda a resposta de emergência.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
@@ -144,6 +154,57 @@ async function enviarWhatsApp(para, texto) {
   return res.ok;
 }
 
+// Processa um evento do webhook (roda em segundo plano, depois do 200)
+async function processarWebhook(body) {
+  const entries = body.entry || [];
+  for (const entry of entries) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+      for (const msg of value.messages || []) {
+        if (msg.type !== "text" || !msg.text || !msg.text.body) continue;
+        if (msg.id) {
+          if (vistos.has(msg.id)) continue; // webhook duplicado da Meta
+          vistos.add(msg.id);
+          if (vistos.size > 500) vistos.clear();
+        }
+        const de = msg.from;
+        if (MY_NUMBER && de === MY_NUMBER) continue; // ignora mensagens enviadas por você
+        const texto = msg.text.body;
+
+        // Roteador: identifica o produto. Sem produto e sem intenção de compra,
+        // não responde nada — a conversa é pessoal e fica para você responder.
+        const produto = identificarProduto(texto);
+        if (!produto) {
+          if (temIntencao(texto)) {
+            await enviarWhatsApp(
+              de,
+              "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness) ou ClienteCerto (CRM para vendas no WhatsApp)?"
+            );
+          } else {
+            console.log("Ignorado (sem produto e sem intenção):", texto.slice(0, 80));
+          }
+          continue;
+        }
+
+        const p = produtos[produto];
+        let resposta = await perguntarGemini(produto, texto);
+        if (!resposta) {
+          resposta = "Obrigada pela mensagem! Vou chamar o responsável para te atender, um instante.";
+          await enviarWhatsApp(de, resposta);
+          continue;
+        }
+        // Garante o link certo no final, conforme a intenção
+        if (ehCompra(texto) && !resposta.includes(p.checkout)) {
+          resposta += `\n\nAqui está o link para assinar: ${p.checkout}`;
+        } else if (ehConhecer(texto) && !resposta.includes(p.pagina)) {
+          resposta += `\n\nAqui você conhece melhor: ${p.pagina}`;
+        }
+        await enviarWhatsApp(de, resposta);
+      }
+    }
+  }
+}
+
 module.exports = async (req, res) => {
   // Verificação do webhook pelo Meta (GET com hub.challenge) e checagem de saúde
   if (req.method === "GET") {
@@ -156,58 +217,18 @@ module.exports = async (req, res) => {
 
   if (req.method !== "POST") return res.status(405).send("Method Not Allowed");
 
+  // Responde 200 na hora: a Meta para de reenviar o evento. O trabalho
+  // continua em segundo plano (waitUntil mantém a função viva no Vercel).
+  res.status(200).send("EVENT_RECEIVED");
   try {
     const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
-    const entries = body.entry || [];
-    for (const entry of entries) {
-      for (const change of entry.changes || []) {
-        const value = change.value || {};
-        for (const msg of value.messages || []) {
-          if (msg.type !== "text" || !msg.text || !msg.text.body) continue;
-          if (msg.id) {
-            if (vistos.has(msg.id)) continue; // webhook duplicado da Meta
-            vistos.add(msg.id);
-            if (vistos.size > 500) vistos.clear();
-          }
-          const de = msg.from;
-          if (MY_NUMBER && de === MY_NUMBER) continue; // ignora mensagens enviadas por você
-          const texto = msg.text.body;
-
-          // Roteador: identifica o produto. Sem produto e sem intenção de compra,
-          // não responde nada — a conversa é pessoal e fica para você responder.
-          const produto = identificarProduto(texto);
-          if (!produto) {
-            if (temIntencao(texto)) {
-              await enviarWhatsApp(
-                de,
-                "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness) ou ClienteCerto (CRM para vendas no WhatsApp)?"
-              );
-            } else {
-              console.log("Ignorado (sem produto e sem intenção):", texto.slice(0, 80));
-            }
-            continue;
-          }
-
-          const p = produtos[produto];
-          let resposta = await perguntarGemini(produto, texto);
-          if (!resposta) {
-            resposta = "Obrigada pela mensagem! Vou chamar o responsável para te atender, um instante.";
-            await enviarWhatsApp(de, resposta);
-            continue;
-          }
-          // Garante o link certo no final, conforme a intenção
-          if (ehCompra(texto) && !resposta.includes(p.checkout)) {
-            resposta += `\n\nAqui está o link para assinar: ${p.checkout}`;
-          } else if (ehConhecer(texto) && !resposta.includes(p.pagina)) {
-            resposta += `\n\nAqui você conhece melhor: ${p.pagina}`;
-          }
-          await enviarWhatsApp(de, resposta);
-        }
-      }
+    const trabalho = processarWebhook(body);
+    if (waitUntil) {
+      waitUntil(trabalho);
+    } else {
+      await trabalho;
     }
-    return res.status(200).send("EVENT_RECEIVED");
   } catch (e) {
     console.error("Erro no webhook:", e);
-    return res.status(200).send("EVENT_RECEIVED");
   }
 };
