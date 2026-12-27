@@ -1,1 +1,1 @@
-{"description":"Agente de WhatsApp para os anúncios — API oficial do Meta (Cloud API) + Gemini","name":"agente-whatsapp-ads","private":true,"version":"1.0.0"}
+{"dependencies":{"@vercel/functions":"^4.0.8"},"description":"Agente de WhatsApp para os anúncios — API oficial do Meta (Cloud API) + Gemini","name":"agente-whatsapp-ads","private":true,"version":"1.0.0"}
