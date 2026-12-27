@@ -98,8 +98,17 @@ async function perguntarGemini(produto, mensagemCliente) {
 
   // O Gemini no plano grátis vive sobrecarregado (erro 503, "alta demanda"):
   // tenta até 3 vezes, esperando 5 s e depois 10 s entre as tentativas.
-  // Se todas falharem, volta vazio e o código manda a resposta de emergência.
   const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+  const textoGemini = await tentarGemini(prompt, esperar);
+  if (textoGemini) return textoGemini;
+  // Reserva: se o Gemini falhou nas 3 tentativas, tenta o Groq (grátis,
+  // rápido) — precisa da variável GROQ_API_KEY no Vercel. Sem a chave,
+  // volta vazio e o código manda a resposta de emergência.
+  return tentarGroq(prompt);
+}
+
+// Tenta o Gemini até 3 vezes; volta "" se todas falharem
+async function tentarGemini(prompt, esperar) {
   for (let tentativa = 1; tentativa <= 3; tentativa++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 60000);
@@ -145,6 +154,45 @@ async function perguntarGemini(produto, mensagemCliente) {
     }
   }
   return "";
+}
+
+// Reserva quando o Gemini falha: Groq (API compatível com OpenAI)
+async function tentarGroq(prompt) {
+  const GROQ_API_KEY = process.env.GROQ_API_KEY;
+  if (!GROQ_API_KEY) return "";
+  const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${GROQ_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.7,
+        max_tokens: 600,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error("Erro Groq:", res.status, JSON.stringify(data).slice(0, 500));
+      return "";
+    }
+    const texto = data && data.choices && data.choices[0] && data.choices[0].message &&
+      data.choices[0].message.content;
+    if (!texto) console.error("Groq sem texto:", JSON.stringify(data).slice(0, 500));
+    return (texto || "").trim();
+  } catch (e) {
+    console.error("Erro Groq (rede/timeout):", e && e.message);
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Envia a resposta de volta pelo WhatsApp
