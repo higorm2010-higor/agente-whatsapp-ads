@@ -6,8 +6,12 @@
 //   PHONE_NUMBER_ID  -> ID do número de telefone (Parte 1.3 / Parte 7)
 //   VERIFY_TOKEN     -> senha inventada por você (Parte 4.2)
 //   GEMINI_API_KEY   -> chave do Gemini (Parte 2)
+//   GROQ_API_KEY     -> chave do Groq (reserva rápida; criada no Groq)
 //   MY_NUMBER        -> (opcional) seu próprio número com DDI, ex: 5511954400047.
 //                       Se preenchido, mensagens enviadas por esse número são ignoradas.
+//   LOG_SECRET       -> mesmo valor do secret PAINEL_LOG_SECRET do painel no Base44.
+//                       Sem ele, as mensagens não são registradas no painel.
+//                       O valor nunca vai para o chat: ele fica no Vercel e no Base44.
 //
 // Modelo da IA: configurável pela variável GEMINI_MODEL; padrão gemini-3.8-flash.
 // Os modelos Gemini 2.x foram aposentados pelo Google em dez/2026 (erro 404
@@ -34,6 +38,11 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MY_NUMBER = process.env.MY_NUMBER || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const GRAPH_VERSION = "v21.0";
+
+// Painel do Agente (Base44): cada mensagem recebida e cada resposta são
+// registradas lá, para acompanhar as conversas no painel.
+const PAINEL_LOG_URL = "https://impartial-chat-agent-flow.base44.app/api/public-routes/registrar-mensagem";
+const PAINEL_LOG_SECRET = process.env.LOG_SECRET || "";
 
 // Mensagens já processadas (a Meta às vezes reenvia o mesmo webhook;
 // sem isso o cliente receberia a resposta duas vezes)
@@ -209,7 +218,7 @@ async function tentarGroq(prompt) {
   }
 }
 
-// Envia a resposta de volta pelo WhatsApp
+// Envia a resposta de volta pelo WhatsApp; devolve o id da mensagem enviada (wamid) ou null
 async function enviarWhatsApp(para, texto) {
   const res = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`, {
     method: "POST",
@@ -226,7 +235,33 @@ async function enviarWhatsApp(para, texto) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) console.error("Erro ao enviar WhatsApp:", JSON.stringify(data));
-  return res.ok;
+  return res.ok && data.messages && data.messages[0] ? data.messages[0].id : null;
+}
+
+// Registra uma mensagem no Painel do Agente (Base44) — nunca trava a resposta:
+// se o painel estiver fora do ar, só registra o erro no log e segue.
+async function registrarNoPainel({ numero, direcao, texto, produto, idExterno }) {
+  if (!PAINEL_LOG_SECRET) return; // sem o secret no Vercel, não registra nada
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    await fetch(PAINEL_LOG_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Log-Secret": PAINEL_LOG_SECRET },
+      body: JSON.stringify({ numero, direcao, texto, produto: produto || null, id_externo: idExterno || null }),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    console.error("Erro ao registrar no painel:", e && e.message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Envia pelo WhatsApp e registra a resposta no painel
+async function enviarELogar(para, texto, produto) {
+  const id = await enviarWhatsApp(para, texto);
+  await registrarNoPainel({ numero: para, direcao: "enviada", texto, produto, idExterno: id });
 }
 
 // Processa um evento do webhook (roda em segundo plano, depois do 200)
@@ -255,11 +290,14 @@ async function processarWebhook(body) {
         } else {
           produto = ultimoProduto.get(de) || null;
         }
+        // Registra a mensagem recebida no painel (antes de responder)
+        await registrarNoPainel({ numero: de, direcao: "recebida", texto, produto, idExterno: msg.id || null });
         if (!produto) {
           if (temIntencao(texto)) {
-            await enviarWhatsApp(
+            await enviarELogar(
               de,
-              "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness), ClienteCerto (CRM para vendas no WhatsApp), Pequenos de Fé (histórias bíblicas para crianças), FidelidadeCerta (fidelidade para barbearias e salões) ou RespondeAí (atendente de WhatsApp para lojas)?"
+              "Olá! Sou a assistente virtual. Você quer saber sobre qual produto: GuardaCerta (guarda compartilhada), MarmitaCerta (marmitas fitness), ClienteCerto (CRM para vendas no WhatsApp), Pequenos de Fé (histórias bíblicas para crianças), FidelidadeCerta (fidelidade para barbearias e salões) ou RespondeAí (atendente de WhatsApp para lojas)?",
+              null
             );
           } else {
             console.log("Ignorado (sem produto e sem intenção):", texto.slice(0, 80));
@@ -271,7 +309,7 @@ async function processarWebhook(body) {
         let resposta = await perguntarIA(produto, texto);
         if (!resposta) {
           resposta = "Obrigada pela mensagem! Vou chamar o responsável para te atender, um instante.";
-          await enviarWhatsApp(de, resposta);
+          await enviarELogar(de, resposta, produto);
           continue;
         }
         // Garante o link certo no final, conforme a intenção
@@ -280,7 +318,7 @@ async function processarWebhook(body) {
         } else if (ehConhecer(texto) && !resposta.includes(p.pagina)) {
           resposta += `\n\nAqui você conhece melhor: ${p.pagina}`;
         }
-        await enviarWhatsApp(de, resposta);
+        await enviarELogar(de, resposta, produto);
       }
     }
   }
