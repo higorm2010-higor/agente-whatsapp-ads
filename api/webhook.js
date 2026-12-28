@@ -241,16 +241,21 @@ async function enviarWhatsApp(para, texto) {
 // Registra uma mensagem no Painel do Agente (Base44) — nunca trava a resposta:
 // se o painel estiver fora do ar, só registra o erro no log e segue.
 async function registrarNoPainel({ numero, direcao, texto, produto, idExterno }) {
-  if (!PAINEL_LOG_SECRET) return; // sem o secret no Vercel, não registra nada
+  if (!PAINEL_LOG_SECRET) {
+    console.error("Painel: LOG_SECRET não configurado no Vercel — mensagem não registrada");
+    return; // sem o secret no Vercel, não registra nada
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    await fetch(PAINEL_LOG_URL, {
+    const res = await fetch(PAINEL_LOG_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Log-Secret": PAINEL_LOG_SECRET },
       body: JSON.stringify({ numero, direcao, texto, produto: produto || null, id_externo: idExterno || null }),
       signal: controller.signal,
     });
+    console.log("Painel registrar:", direcao, "status", res.status);
+    if (!res.ok) console.error("Painel recusou o registro:", res.status, (await res.text().catch(() => "")).slice(0, 200));
   } catch (e) {
     console.error("Erro ao registrar no painel:", e && e.message);
   } finally {
